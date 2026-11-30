@@ -1,6 +1,6 @@
 # Noir Detailing
 
-Noir Detailing is a full-stack auto detailing reservation and VIP membership subscription web application built with Express.js backend and Vue.js 3 frontend, powered by Prisma ORM and Neon PostgreSQL database integration.
+Noir Detailing is a full-stack auto detailing reservation and VIP membership subscription web application built with Express.js backend and Vue.js 3 frontend, powered by Prisma ORM and a MySQL database.
 
 ---
 > Live Website: https://noir-detailing.dcism.org 
@@ -115,9 +115,16 @@ Active ──payment ok──────────────► Active (nex
    └──auto-renew off────────► Expired at next_billing_date
 ```
 
-- Grace window: `AUTO_BILLING_GRACE_DAYS` (default 5). Card retries follow
-  `AUTO_BILLING_RETRY_DAYS` (default `0,3,7`) but stop at the grace boundary; the
-  last offset also bounds the auto-invoice dunning window.
+- Card charges are attempted on the days in `AUTO_BILLING_RETRY_DAYS` (default
+  `0,3,7`). Access lasts `AUTO_BILLING_GRACE_DAYS` (default 5), stretched to one
+  day past the last retry (8 days with the defaults). The last offset also bounds
+  the auto-invoice dunning window.
+- Each card charge's PaymentIntent id is saved before the card is attached. An
+  interrupted or unconfirmed charge is checked with PayMongo on the next run
+  before the member is charged again or expired.
+- Renewals keep the member's billing day (Jan 31 → Feb 28 → Mar 31).
+- Before charging or expiring anyone, the job asks PayMongo whether an open
+  checkout for their invoice was already paid; if it cannot tell, it waits.
 - A renewal reminder email goes out `AUTO_BILLING_REMINDER_DAYS` (default 3) before
   the renewal date.
 - Cancelling keeps every VIP perk until `next_billing_date`; members can reactivate
@@ -132,7 +139,7 @@ Active ──payment ok──────────────► Active (nex
 | `AUTO_BILLING_CRON` | `0 8 * * *` | Sweep schedule (studio timezone). |
 | `BUSINESS_TIMEZONE` | `Asia/Manila` | Timezone for billing dates and cron. |
 | `SUBSCRIPTION_MONTHLY_FEE` | `1500` | Monthly fee in PHP. |
-| `AUTO_BILLING_GRACE_DAYS` | `5` | Access kept after a failed renewal. |
+| `AUTO_BILLING_GRACE_DAYS` | `5` | Minimum access kept after a failed renewal. |
 | `AUTO_BILLING_RETRY_DAYS` | `0,3,7` | Retry offsets for failed charges / dunning window. |
 | `AUTO_BILLING_REMINDER_DAYS` | `3` | Days before renewal to email a reminder (`0` = off). |
 | `PUBLIC_APP_URL` | `http://localhost:5173` | Base for billing email links. |
@@ -145,9 +152,9 @@ Active ──payment ok──────────────► Active (nex
 - Member endpoints: `PUT /subscriptions/auto-renew`,
   `PUT|DELETE /subscriptions/payment-method`, `GET /subscriptions/billing-history`.
 
-> **Not implemented:** the PayMongo webhook receiver + signature verification.
-> Payment confirmation currently relies on the checkout redirect
-> (`POST /payments/verify`), which should be hardened before going live.
+> **Payment confirmation:** `POST /payments/verify` settles an invoice only after
+> PayMongo reports its checkout session as paid. There is no webhook receiver yet,
+> so a payer who never returns to the site is not confirmed automatically.
 
 ---
 
@@ -167,7 +174,7 @@ cp .env.example .env
 # Generate Prisma Client
 npx prisma generate
 
-# Create / update the PostgreSQL schema (project has no migration history)
+# Create / update the MySQL schema (project has no migration history)
 npx prisma db push
 
 # Start Express REST API server

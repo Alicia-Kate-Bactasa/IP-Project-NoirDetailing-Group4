@@ -37,10 +37,9 @@ info:
     preserve precision. `DateTime` values are ISO-8601 strings; calendar-only
     values (`scheduled_date`) always carry a `00:00:00Z` time component.
 
-    ### Known limitation
-    `POST /payments/verify` is currently unauthenticated and trusts the redirect
-    query string rather than a signed PayMongo webhook. Do not treat it as a
-    trusted payment confirmation in production.
+    ### Payment confirmation
+    `POST /payments/verify` needs no login but settles an invoice only after
+    PayMongo reports its checkout session as paid. No webhook receiver exists yet.
 
   license:
     name: Educational / Capstone Project
@@ -1182,13 +1181,12 @@ paths:
            registration is redeemed atomically: `User` + `Customer` + active
            `Subscription` + `Paid` ₱1,500 invoice + `Paid` payment are created, the
            pending row is deleted, and a JWT is returned for instant login.
-        2. **Checkout mode** — with `invoice_id`, `booking_id` and/or
-           `subscription_id`, a `Paid` payment is recorded, the invoice is marked
-           `Paid`, the booking `Confirmed`, and the subscription `Active`, then an
-           invoice receipt email is sent.
+        2. **Checkout mode** — the invoice is resolved from `invoice_id`, else
+           `booking_id`, else `subscription_id`. It is marked `Paid`, its booking
+           `Confirmed` or its subscription `Active`, and a receipt is emailed.
+           Repeating the call on a paid invoice changes nothing.
 
-        **Known limitation:** no PayMongo webhook signature is checked; the redirect
-        query string is trusted.
+        Both modes require PayMongo to report the stored checkout session as paid.
       security: []
       requestBody:
         required: true
@@ -1222,6 +1220,30 @@ paths:
                   - $ref: '#/components/schemas/PaymentVerifiedResponse'
         '400':
           description: Expired/invalid registration token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '402':
+          description: PayMongo has not confirmed a payment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Invoice not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Invoice has been voided.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: PayMongo could not be reached.
           content:
             application/json:
               schema:
@@ -1376,7 +1398,8 @@ paths:
         becomes `Cancellation Pending`, `auto_renew` is disabled, and the member
         keeps every perk until `next_billing_date`. Admins may target another
         member via `email`. Reactivating later reverses it while the period is
-        still paid.
+        still paid. A `Payment Pending` plan has no paid time left, so it
+        becomes `Expired` immediately.
       security:
         - bearerAuth: []
       requestBody:

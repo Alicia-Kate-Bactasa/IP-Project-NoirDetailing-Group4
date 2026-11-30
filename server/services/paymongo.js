@@ -123,7 +123,8 @@ const chargeSavedCard = async ({
   statementDescriptor = 'NOIR DETAILING',
   metadata,
   returnUrl,
-  idempotencyKey
+  idempotencyKey,
+  onIntentCreated
 }) => {
   const intent = await request('/payment_intents', {
     method: 'POST',
@@ -148,6 +149,10 @@ const chargeSavedCard = async ({
   const intentId = intent.data?.data?.id;
   const clientKey = intent.data?.data?.attributes?.client_key;
 
+  // Let the caller persist the intent id before any money can move. If this
+  // throws, we abort without attaching the card.
+  if (onIntentCreated) await onIntentCreated(intentId);
+
   const attached = await request(`/payment_intents/${intentId}/attach`, {
     method: 'POST',
     body: {
@@ -162,7 +167,9 @@ const chargeSavedCard = async ({
   });
 
   if (!attached.ok) {
-    return { ok: false, error: attached.error, status: 0, paymentIntentId: intentId };
+    // A network error or 5xx does not tell us whether the card was charged.
+    const unknown = attached.status === 0 || attached.status >= 500;
+    return { ok: false, unknown, error: attached.error, status: 0, paymentIntentId: intentId };
   }
 
   const attributes = attached.data?.data?.attributes || {};
@@ -175,10 +182,35 @@ const chargeSavedCard = async ({
   };
 };
 
+/** Current status of a PaymentIntent. */
+const getPaymentIntent = async (intentId) => {
+  const result = await request(`/payment_intents/${encodeURIComponent(intentId)}`);
+  if (!result.ok) return result;
+  return { ok: true, status: result.data?.data?.attributes?.status };
+};
+
+/**
+ * Asks PayMongo whether a hosted checkout session has really been paid in full.
+ * @returns {Promise<{ok: boolean, paid: boolean, paymentId?: string, error?: string}>}
+ */
+const getCheckoutPayment = async (sessionId, expectedAmount) => {
+  const result = await request(`/checkout_sessions/${encodeURIComponent(sessionId)}`);
+  if (!result.ok) return { ok: false, paid: false, error: result.error };
+
+  const payments = result.data?.data?.attributes?.payments || [];
+  const expected = Math.round(Number(expectedAmount) * 100);
+  const payment = payments.find(
+    (p) => p?.attributes?.status === 'paid' && Number(p.attributes.amount) >= expected
+  );
+  return { ok: true, paid: Boolean(payment), paymentId: payment?.id };
+};
+
 module.exports = {
   API_BASE,
   isConfigured,
   request,
   createCheckoutSession,
-  chargeSavedCard
+  chargeSavedCard,
+  getPaymentIntent,
+  getCheckoutPayment
 };

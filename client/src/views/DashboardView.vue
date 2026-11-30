@@ -946,6 +946,12 @@ const checkPaymentRedirect = async () => {
         if (errorModal.value) {
           await errorModal.value.show('Payment Verified! Your VIP Membership renewal is now ACTIVE.', true);
         }
+      } else {
+        // Keep the URL parameters so a refresh retries the confirmation.
+        if (errorModal.value) {
+          await errorModal.value.show(data.message || 'Payment could not be confirmed yet. Please refresh to try again.', false);
+        }
+        return;
       }
     } catch (e) {
       console.error('Subscription payment verification error:', e);

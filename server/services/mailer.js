@@ -17,6 +17,13 @@ const esc = (value) => String(value ?? '')
   .replace(/"/g, '&quot;')
   .replace(/'/g, '&#39;');
 
+/** "1,500.00" from 1500, "1500.00" or "1,500". */
+const peso = (value) =>
+  Number(String(value || '1500').replace(/,/g, '')).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+
 /**
  * Creates and returns Nodemailer SMTP Transporter using environment credentials.
  * Defaults to Gmail SMTP port 465 (secure SSL).
@@ -258,7 +265,7 @@ const sendRegistrationSuccessEmail = async ({ to, clientName, invoiceId, email, 
     <div style="background-color:#F8F9FA; border:1px solid #E5E5E5; padding:18px; border-radius:12px; margin:20px 0; font-size:13px; line-height:1.6;">
       <strong>Account Email:</strong> ${email}<br>
       <strong>Subscription Plan:</strong> ${planTier}<br>
-      <strong>Monthly Amount Invoiced:</strong> ₱${amount}.00
+      <strong>Monthly Amount Invoiced:</strong> ₱${peso(amount)}
     </div>
   `;
 
@@ -492,14 +499,14 @@ const sendMonthlySubscriptionPaymentEmail = async ({ to, clientName, subscriptio
   const contentHtml = `
     <p style="font-size:14px; margin:0 0 16px 0; line-height:1.6; color:#333333;">
       Dear <strong>${esc(clientName || 'VIP Member')}</strong>,<br>
-      Your monthly renewal payment of ₱${amount}.00 for Unlimited VIP Wash Club membership was processed successfully.
+      Your monthly renewal payment of ₱${peso(amount)} for Unlimited VIP Wash Club membership was processed successfully.
     </p>
 
     ${renderRefCard({ bookingId: null, invoiceId, clientName })}
 
     <div style="background-color:#F8F9FA; border:1px solid #E5E5E5; padding:18px; border-radius:12px; margin:20px 0; font-size:13px; line-height:1.6;">
       <strong>Subscription ID:</strong> SUB-${subscriptionId || 'VIP'}<br>
-      <strong>Monthly Rate Paid:</strong> ₱${amount}.00<br>
+      <strong>Monthly Rate Paid:</strong> ₱${peso(amount)}<br>
       <strong>Next Renewal Date:</strong> ${nextBillingDate || '1 Month From Today'}
     </div>
   `;
@@ -588,7 +595,7 @@ const sendSubscriptionReactivatedEmail = async ({ to, clientName, subscriptionId
 const renderBillingDetails = ({ subscriptionId, amount, lines = [] }) => `
   <div style="background-color:#F8F9FA; border:1px solid #E5E5E5; padding:18px; border-radius:12px; margin:20px 0; font-size:13px; line-height:1.6;">
     <strong>Subscription ID:</strong> SUB-${subscriptionId || 'VIP'}<br>
-    <strong>Monthly Rate:</strong> ₱${amount || '1,500'}.00<br>
+    <strong>Monthly Rate:</strong> ₱${peso(amount)}<br>
     ${lines.filter(Boolean).join('<br>')}
   </div>
 `;
@@ -648,7 +655,7 @@ const sendSubscriptionInvoiceReadyEmail = async ({ to, clientName, subscriptionI
       lines: [`<strong>Pay on or before:</strong> ${esc(dueDate)}`]
     })}
 
-    ${renderPayButton(payUrl, 'Pay ₱' + amount)}
+    ${renderPayButton(payUrl, 'Pay ₱' + peso(amount))}
   `;
 
   return sendMailHelper({
@@ -668,7 +675,7 @@ const sendSubscriptionPaymentFailedEmail = async ({ to, clientName, subscription
   const contentHtml = `
     <p style="font-size:14px; margin:0 0 16px 0; line-height:1.6; color:#333333;">
       Hi <strong>${esc(clientName || 'VIP Member')}</strong>,<br>
-      We could not process your ₱${amount}.00 VIP membership renewal automatically.
+      We could not process your ₱${peso(amount)} VIP membership renewal automatically.
     </p>
 
     ${renderBillingDetails({

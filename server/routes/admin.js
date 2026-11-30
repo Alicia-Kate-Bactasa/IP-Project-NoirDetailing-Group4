@@ -11,8 +11,7 @@ const { requireAuth, requireAdmin } = require('../middleware/auth');
 const config = require('../config');
 const {
   BOOKING_STATUSES,
-  isBlockingStatus,
-  buildSlotLock
+  slotLockUpdate
 } = require('../services/scheduling');
 
 // Protect ALL admin routes with authentication + admin role check
@@ -111,13 +110,7 @@ router.put('/bookings/:id/status', async (req, res) => {
       data: {
         booking_status,
         status_updated_at: new Date(),
-        slot_lock: isBlockingStatus(booking_status)
-          ? buildSlotLock({
-              scheduled_date: booking.scheduled_date,
-              time_slot: booking.time_slot,
-              bay_number: booking.bay_number
-            })
-          : null
+        ...slotLockUpdate(booking, booking_status)
       },
       include: {
         service: true,

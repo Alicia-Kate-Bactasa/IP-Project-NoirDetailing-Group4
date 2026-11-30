@@ -51,6 +51,11 @@ const toIntList = (value, fallback) => {
   return parts.length ? parts : fallback;
 };
 
+const graceDays = Number.parseInt(process.env.AUTO_BILLING_GRACE_DAYS || '5', 10);
+// Attempt 1 is always on the billing date; the rest are the configured retries.
+const retryDays = [...new Set([0, ...toIntList(process.env.AUTO_BILLING_RETRY_DAYS, [0, 3, 7])])]
+  .sort((a, b) => a - b);
+
 module.exports = {
   NODE_ENV,
   isProduction,
@@ -76,9 +81,11 @@ module.exports = {
     timezone: process.env.BUSINESS_TIMEZONE || 'Asia/Manila',
     monthlyFee: Number.parseFloat(process.env.SUBSCRIPTION_MONTHLY_FEE || '1500'),
     // Days of continued VIP access after a failed/unpaid renewal before expiry
-    graceDays: Number.parseInt(process.env.AUTO_BILLING_GRACE_DAYS || '5', 10),
+    graceDays,
+    // Access is never cut off before the last scheduled retry has had its turn
+    accessWindowDays: Math.max(graceDays, retryDays[retryDays.length - 1] + 1),
     // Day offsets (since the billing date) at which a failed charge is retried
-    retryDays: toIntList(process.env.AUTO_BILLING_RETRY_DAYS, [0, 3, 7]),
+    retryDays,
     // Reminder email sent this many days before the renewal date
     reminderDays: Number.parseInt(process.env.AUTO_BILLING_REMINDER_DAYS || '3', 10)
   }

@@ -12,9 +12,14 @@ const { requireAuth, requireAdmin } = require('../middleware/auth');
 const validate = require('../middleware/validate');
 const { sendInvoiceEmail } = require('../services/mailer');
 const paymongo = require('../services/paymongo');
-const { addMonthsClamped } = require('../services/scheduling');
+const { nextCycle, todayInTimezone } = require('../services/scheduling');
+const {
+  settleInvoice,
+  findCheckoutPayment,
+  recordCheckoutPayment
+} = require('../services/settlement');
 const { z } = require('zod');
-const { JWT_SECRET, PUBLIC_APP_URL } = require('../config');
+const { JWT_SECRET, PUBLIC_APP_URL, AUTO_BILLING } = require('../config');
 
 // Zod validation schema for manual payment submission.
 // `amount` is accepted for backward compatibility but is ignored: the invoice
@@ -28,6 +33,8 @@ const submitPaymentSchema = z.object({
   })
 });
 
+
+const REGISTRATION_FEE = 1500;
 
 /**
  * GET /api/v1/payments/invoices
@@ -147,6 +154,10 @@ router.put('/:id/approve', requireAuth, requireAdmin, async (req, res) => {
       return res.status(404).json({ status: 'error', message: 'Payment record not found.' });
     }
 
+    if (payment.invoice.invoice_status === 'Void') {
+      return res.status(409).json({ status: 'error', message: 'This invoice has been voided and can no longer be paid.' });
+    }
+
     const result = await prisma.$transaction(async (tx) => {
       // 1. Approve Payment
       const approvedPayment = await tx.payment.update({
@@ -154,45 +165,12 @@ router.put('/:id/approve', requireAuth, requireAdmin, async (req, res) => {
         data: { payment_status: 'Paid' }
       });
 
-      // 2. Mark Invoice Paid
-      const updatedInvoice = await tx.invoice.update({
-        where: { invoice_id: payment.invoice_id },
-        data: { invoice_status: 'Paid' }
+      // 2. Mark the invoice Paid and activate the booking / subscription (once)
+      await settleInvoice(tx, payment.invoice);
+
+      const updatedInvoice = await tx.invoice.findUnique({
+        where: { invoice_id: payment.invoice_id }
       });
-
-      // 3. If tied to a Booking, set Booking to Confirmed
-      if (payment.invoice.booking_id) {
-        await tx.booking.update({
-          where: { booking_id: payment.invoice.booking_id },
-          data: { booking_status: 'Confirmed' }
-        });
-      }
-
-      // 4. If tied to a Subscription, set Subscription to Active
-      if (payment.invoice.subscription_id) {
-        const today = new Date();
-
-        await tx.subscription.update({
-          where: { subscription_id: payment.invoice.subscription_id },
-          data: {
-            plan_status: 'Active',
-            last_billing_date: today,
-            next_billing_date: addMonthsClamped(today, 1),
-            retry_count: 0,
-            grace_period_start: null,
-            reminder_sent_at: null
-          }
-        });
-
-        // Settle the matching recurring cycle, if this invoice belongs to one
-        await tx.billingPeriod.updateMany({
-          where: {
-            invoice_id: payment.invoice_id,
-            status: { in: ['Scheduled', 'Invoiced', 'Failed', 'Processing'] }
-          },
-          data: { status: 'Paid', last_error: null, last_attempt_at: new Date() }
-        });
-      }
 
       return { payment: approvedPayment, invoice: updatedInvoice };
     });
@@ -354,6 +332,11 @@ router.post('/paymongo/checkout', async (req, res) => {
       return res.status(400).json({ status: 'error', message: `PayMongo API Error: ${result.error}` });
     }
 
+    // Remember the session so /verify can confirm the payment with PayMongo.
+    await prisma.checkoutSession.create({
+      data: { session_id: result.data.checkout_session_id, invoice_id: invoice.invoice_id }
+    });
+
     return res.status(200).json({
       status: 'success',
       provider: 'paymongo',
@@ -374,7 +357,11 @@ router.post('/paymongo/checkout', async (req, res) => {
 
 /**
  * POST /api/v1/payments/verify
- * Verifies PayMongo payment completion and updates Invoice/Booking/Subscription status automatically
+ * Confirms a hosted checkout with PayMongo, then updates Invoice/Booking/Subscription.
+ *
+ * SECURITY: no login is required (guests and new registrants use it), so nothing
+ * in the request is trusted: an invoice is settled only when PayMongo reports one
+ * of that invoice's own checkout sessions as paid in full.
  */
 router.post('/verify', async (req, res) => {
   try {
@@ -396,6 +383,20 @@ router.post('/verify', async (req, res) => {
 
       if (!email || !hashedPassword) {
         return res.status(400).json({ status: 'error', message: 'Invalid registration payload.' });
+      }
+
+      if (!pending.checkout_session_id) {
+        return res.status(402).json({ status: 'error', message: 'No payment was started for this registration.' });
+      }
+
+      const check = await paymongo.getCheckoutPayment(pending.checkout_session_id, REGISTRATION_FEE);
+      if (!check.paid) {
+        return res.status(check.ok ? 402 : 502).json({
+          status: 'error',
+          message: check.ok
+            ? 'PayMongo has not confirmed this payment yet.'
+            : 'Could not confirm the payment with PayMongo. Please refresh to try again.'
+        });
       }
 
       // Check if user was already created
@@ -427,9 +428,8 @@ router.post('/verify', async (req, res) => {
           });
 
           // 3. Create Active Subscription
-          const today = new Date();
-          const nextMonth = new Date();
-          nextMonth.setMonth(today.getMonth() + 1);
+          const today = todayInTimezone(AUTO_BILLING.timezone);
+          const { nextBillingDate, anchorDay } = nextCycle(today);
 
           const newSub = await tx.subscription.create({
             data: {
@@ -437,7 +437,8 @@ router.post('/verify', async (req, res) => {
               plan_tier: 'VIP Membership Roster',
               plan_status: 'Active',
               last_billing_date: today,
-              next_billing_date: nextMonth
+              next_billing_date: nextBillingDate,
+              billing_anchor_day: anchorDay
             }
           });
 
@@ -445,7 +446,7 @@ router.post('/verify', async (req, res) => {
           const newInv = await tx.invoice.create({
             data: {
               subscription_id: newSub.subscription_id,
-              total_amount: 1500.00,
+              total_amount: REGISTRATION_FEE,
               invoice_type: 'Monthly_Roster',
               invoice_status: 'Paid'
             }
@@ -455,8 +456,10 @@ router.post('/verify', async (req, res) => {
           await tx.payment.create({
             data: {
               invoice_id: newInv.invoice_id,
-              amount: 1500.00,
-              payment_method: payment_method || 'PayMongo (Verified Checkout)',
+              amount: REGISTRATION_FEE,
+              provider: 'paymongo',
+              provider_payment_id: check.paymentId || null,
+              payment_method: String(payment_method || 'PayMongo (Verified Checkout)').slice(0, 30),
               proof_of_payment: 'PAYMONGO_VERIFIED_REGISTRATION',
               payment_status: 'Paid'
             }
@@ -504,91 +507,54 @@ router.post('/verify', async (req, res) => {
       });
     }
 
-    let targetInvoiceId = invoice_id ? parseInt(invoice_id, 10) : null;
-    let targetBookingId = booking_id ? parseInt(booking_id, 10) : null;
-    let targetSubId = subscription_id ? parseInt(subscription_id, 10) : null;
+    const toId = (value) => {
+      const id = Number.parseInt(value, 10);
+      return Number.isInteger(id) ? id : null;
+    };
+    const lookup = toId(invoice_id)
+      ? { invoice_id: toId(invoice_id) }
+      : toId(booking_id)
+        ? { booking_id: toId(booking_id) }
+        : toId(subscription_id)
+          ? { subscription_id: toId(subscription_id) }
+          : null;
 
-    if (!targetInvoiceId && targetBookingId) {
-      const invoice = await prisma.invoice.findFirst({
-        where: { booking_id: targetBookingId },
-        orderBy: { invoice_id: 'desc' }
-      });
-      if (invoice) targetInvoiceId = invoice.invoice_id;
+    // Booking and subscription are always taken from the invoice, never the client.
+    const invoice = lookup
+      ? await prisma.invoice.findFirst({
+          where: lookup,
+          orderBy: { invoice_id: 'desc' },
+          include: { checkout_sessions: true }
+        })
+      : null;
+
+    if (!invoice) {
+      return res.status(404).json({ status: 'error', message: 'Invoice not found.' });
     }
 
-    if (!targetInvoiceId && targetSubId) {
-      const invoice = await prisma.invoice.findFirst({
-        where: { subscription_id: targetSubId },
-        orderBy: { invoice_id: 'desc' }
-      });
-      if (invoice) targetInvoiceId = invoice.invoice_id;
+    if (invoice.invoice_status === 'Paid') {
+      return res.status(200).json({ status: 'success', message: 'This invoice is already paid.' });
     }
 
-    const result = await prisma.$transaction(async (tx) => {
-      let createdPayment = null;
-      let paidPeriodStart = null;
+    if (invoice.invoice_status === 'Void') {
+      return res.status(409).json({ status: 'error', message: 'This invoice has been voided and can no longer be paid.' });
+    }
 
-      if (targetInvoiceId) {
-        const inv = await tx.invoice.findUnique({ where: { invoice_id: targetInvoiceId } });
-        if (inv) {
-          createdPayment = await tx.payment.create({
-            data: {
-              invoice_id: targetInvoiceId,
-              amount: inv.total_amount,
-              payment_method: payment_method || 'PayMongo (GCash/Maya/Card)',
-              proof_of_payment: 'PAYMONGO_VERIFIED_CHECKOUT',
-              payment_status: 'Paid',
-              provider: 'paymongo'
-            }
-          });
+    const { payment: confirmed, lookupFailed } = await findCheckoutPayment(invoice);
 
-          await tx.invoice.update({
-            where: { invoice_id: targetInvoiceId },
-            data: { invoice_status: 'Paid' }
-          });
+    if (!confirmed) {
+      return res.status(lookupFailed ? 502 : 402).json({
+        status: 'error',
+        message: lookupFailed
+          ? 'Could not confirm the payment with PayMongo. Please refresh to try again.'
+          : 'PayMongo has not confirmed a payment for this invoice.'
+      });
+    }
 
-          // Reconcile recurring billing: a paid renewal invoice settles its cycle
-          const billedPeriod = await tx.billingPeriod.findFirst({
-            where: { invoice_id: targetInvoiceId }
-          });
-          if (billedPeriod) {
-            paidPeriodStart = billedPeriod.period_start;
-            await tx.billingPeriod.update({
-              where: { period_id: billedPeriod.period_id },
-              data: { status: 'Paid', last_error: null, last_attempt_at: new Date() }
-            });
-          }
-        }
-      }
+    const payment = await recordCheckoutPayment(prisma, invoice, confirmed, payment_method);
+    const result = { success: true, payment };
 
-      if (targetBookingId) {
-        await tx.booking.update({
-          where: { booking_id: targetBookingId },
-          data: { booking_status: 'Confirmed' }
-        });
-      }
-
-      if (targetSubId) {
-        const today = new Date();
-        const nextBillingDate = paidPeriodStart
-          ? addMonthsClamped(paidPeriodStart, 1)
-          : addMonthsClamped(today, 1);
-
-        await tx.subscription.update({
-          where: { subscription_id: targetSubId },
-          data: {
-            plan_status: 'Active',
-            last_billing_date: paidPeriodStart || today,
-            next_billing_date: nextBillingDate,
-            retry_count: 0,
-            grace_period_start: null,
-            reminder_sent_at: null
-          }
-        });
-      }
-
-      return { success: true, payment: createdPayment };
-    });
+    const targetInvoiceId = result.payment ? invoice.invoice_id : null;
 
     // Send HTML Invoice receipt email asynchronously
     if (targetInvoiceId) {

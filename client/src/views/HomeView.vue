@@ -621,6 +621,7 @@ const checkPaymentRedirect = async () => {
           if (errorModal.value) {
             await errorModal.value.show(data.message || 'Registration payment verification failed.');
           }
+          return;
         }
       } catch (e) {
         console.error('Registration payment verification failed:', e);
@@ -628,11 +629,20 @@ const checkPaymentRedirect = async () => {
     } else if (bookingId) {
       try {
         const apiBase = window.API_BASE_URL || '/api/v1';
-        await fetch(`${apiBase}/payments/verify`, {
+        const res = await fetch(`${apiBase}/payments/verify`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ booking_id: parseInt(bookingId, 10), payment_method: 'PayMongo (Verified)' })
         });
+
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          // Keep the URL parameters so a refresh retries the confirmation.
+          if (errorModal.value) {
+            await errorModal.value.show(data.message || 'Payment could not be confirmed yet. Please refresh to try again.');
+          }
+          return;
+        }
 
         if (errorModal.value) {
           await errorModal.value.show(`Payment successful! Your booking MTG-${bookingId} is now CONFIRMED.`, true);

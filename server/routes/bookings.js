@@ -17,6 +17,7 @@ const {
   RELEASED_STATUSES,
   isBlockingStatus,
   buildSlotLock,
+  slotLockUpdate,
   addDaysClamped,
   startOfDate
 } = require('../services/scheduling');
@@ -36,7 +37,7 @@ const hasVipAccess = (subscription) => {
     return true;
   }
   if (subscription.plan_status === 'Payment_Pending' && subscription.grace_period_start) {
-    const graceEnds = addDaysClamped(subscription.grace_period_start, config.AUTO_BILLING.graceDays);
+    const graceEnds = addDaysClamped(subscription.grace_period_start, config.AUTO_BILLING.accessWindowDays);
     return startOfDate(new Date()) <= graceEnds;
   }
   return false;
@@ -47,12 +48,17 @@ const hasVipAccess = (subscription) => {
  * Uses the indexed slot_lock first and falls back to a status-based query so
  * rows created before the lock column was introduced are still respected.
  */
-const findSlotConflict = (tx, { scheduled_date, time_slot, bay_number, excludeBookingId }) =>
-  tx.booking.findFirst({
+const findSlotConflict = (tx, { scheduled_date, time_slot, bay_number, excludeBookingId }) => {
+  const slotLock = buildSlotLock({ scheduled_date, time_slot, bay_number });
+  // Slots without a lock (walk-ins) never conflict. Matching `slot_lock: null`
+  // would collide with every released booking.
+  if (!slotLock) return Promise.resolve(null);
+
+  return tx.booking.findFirst({
     where: {
       ...(excludeBookingId ? { booking_id: { not: excludeBookingId } } : {}),
       OR: [
-        { slot_lock: buildSlotLock({ scheduled_date, time_slot, bay_number }) },
+        { slot_lock: slotLock },
         {
           scheduled_date: new Date(scheduled_date),
           time_slot,
@@ -63,6 +69,7 @@ const findSlotConflict = (tx, { scheduled_date, time_slot, bay_number, excludeBo
     },
     select: { booking_id: true }
   });
+};
 
 // Zod validation schema for booking creation payload
 const createBookingSchema = z.object({
@@ -658,13 +665,7 @@ router.put('/:id/status', requireAuth, requireAdmin, async (req, res) => {
       data: {
         booking_status,
         status_updated_at: new Date(),
-        slot_lock: isBlockingStatus(booking_status)
-          ? buildSlotLock({
-              scheduled_date: booking.scheduled_date,
-              time_slot: booking.time_slot,
-              bay_number: booking.bay_number
-            })
-          : null
+        ...slotLockUpdate(booking, booking_status)
       }
     });
 

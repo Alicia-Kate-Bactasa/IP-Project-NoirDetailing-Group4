@@ -8,6 +8,9 @@
 
 const TIMEZONE = process.env.BUSINESS_TIMEZONE || 'Asia/Manila';
 
+/** Time slot used by counter walk-ins, which never reserve a bay. */
+const WALK_IN_SLOT = 'WALK-IN IMMEDIATE';
+
 /** Booking states that do NOT occupy a bay any more. */
 const RELEASED_STATUSES = ['Cancelled', 'No_Show'];
 
@@ -51,8 +54,18 @@ const buildSlotLock = ({ scheduled_date, time_slot, bay_number }) => {
   const day = dateOnlyKey(scheduled_date);
   const slot = normalizeTimeSlot(time_slot);
   const bay = Number.parseInt(bay_number, 10) || 1;
-  if (!day || !slot) return null;
+  if (!day || !slot || slot === WALK_IN_SLOT) return null;
   return `${day}|${slot}|${bay}`;
+};
+
+/**
+ * slot_lock change for a status update. A booking that already holds (or never
+ * took) a slot is left alone; only releasing or reviving it changes the lock.
+ */
+const slotLockUpdate = (booking, newStatus) => {
+  if (!isBlockingStatus(newStatus)) return { slot_lock: null };
+  if (isBlockingStatus(booking.booking_status)) return {};
+  return { slot_lock: buildSlotLock(booking) };
 };
 
 /** Current calendar date in the studio timezone, as a UTC-midnight Date. */
@@ -84,6 +97,29 @@ const addMonthsClamped = (value, months) => {
   return new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), Math.min(day, lastDay)));
 };
 
+const daysInMonth = (date) =>
+  new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+
+/**
+ * Next monthly renewal after `periodStart`, honouring the member's anchor day
+ * (Jan 31 -> Feb 28 -> Mar 31). A stored anchor that does not explain
+ * `periodStart` (the date was set by hand, or a new cycle began) is ignored.
+ */
+const nextCycle = (periodStart, storedAnchorDay) => {
+  const start = startOfDate(periodStart);
+  if (!start) return null;
+
+  const startDay = start.getUTCDate();
+  const anchorFits =
+    Number.isInteger(storedAnchorDay) && Math.min(storedAnchorDay, daysInMonth(start)) === startDay;
+  const anchorDay = anchorFits ? storedAnchorDay : startDay;
+
+  const month = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1));
+  month.setUTCDate(Math.min(anchorDay, daysInMonth(month)));
+
+  return { nextBillingDate: month, anchorDay };
+};
+
 /** Adds days to a date-only value. */
 const addDaysClamped = (value, days) => {
   const date = startOfDate(value);
@@ -108,8 +144,10 @@ module.exports = {
   dateOnlyKey,
   startOfDate,
   buildSlotLock,
+  slotLockUpdate,
   todayInTimezone,
   addMonthsClamped,
+  nextCycle,
   addDaysClamped,
   daysBetween
 };

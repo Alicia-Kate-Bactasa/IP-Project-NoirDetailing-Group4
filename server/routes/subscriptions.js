@@ -44,6 +44,13 @@ const findOrCreateRenewalInvoice = async (subscriptionId, amount = MONTHLY_FEE) 
   return { invoice, created: true };
 };
 
+/** Subscription row without the PayMongo payment method token. */
+const publicSubscription = (sub) => {
+  if (!sub) return sub;
+  const { payment_method_id, ...safe } = sub;
+  return safe;
+};
+
 /** Formats a date-only value for user-facing messages. */
 const displayDate = (value) => {
   const key = dateOnlyKey(value);
@@ -114,7 +121,7 @@ router.get('/me', requireAuth, async (req, res) => {
       status: 'success',
       data: {
         user: user || { email: email || null, username: 'VIP Member' },
-        subscription,
+        subscription: publicSubscription(subscription),
         // Never expose the PayMongo payment method token itself
         payment_method: subscription?.payment_method_id
           ? {
@@ -193,7 +200,7 @@ router.post('/renew', requireAuth, async (req, res) => {
         sub.plan_status === 'Active'
           ? 'Renewal invoice ready. Your VIP perks stay active until it is paid.'
           : 'Subscription renewal request generated. Please upload payment proof or pay online for activation.',
-      data: { subscription: sub, invoice }
+      data: { subscription: publicSubscription(sub), invoice }
     });
   } catch (error) {
     console.error('Error renewing subscription:', error);
@@ -234,7 +241,7 @@ router.post('/cancel', requireAuth, async (req, res) => {
       return res.status(200).json({
         status: 'success',
         message: `Cancellation already scheduled. VIP access remains active until ${displayDate(sub.next_billing_date)}.`,
-        data: sub
+        data: publicSubscription(sub)
       });
     }
 
@@ -242,7 +249,27 @@ router.post('/cancel', requireAuth, async (req, res) => {
       return res.status(200).json({
         status: 'success',
         message: 'This membership is already expired.',
-        data: sub
+        data: publicSubscription(sub)
+      });
+    }
+
+    // Nothing is paid up (never bought, or a renewal failed), so there is no
+    // period to run out: end the plan now instead of granting access.
+    if (sub.plan_status === 'Payment_Pending') {
+      const ended = await prisma.subscription.update({
+        where: { subscription_id: sub.subscription_id },
+        data: {
+          plan_status: 'Expired',
+          canceled_at: new Date(),
+          auto_renew: false,
+          grace_period_start: null,
+          retry_count: 0
+        }
+      });
+      return res.status(200).json({
+        status: 'success',
+        message: 'Membership cancelled.',
+        data: publicSubscription(ended)
       });
     }
 
@@ -270,7 +297,7 @@ router.post('/cancel', requireAuth, async (req, res) => {
     return res.status(200).json({
       status: 'success',
       message: `Cancellation scheduled. Your VIP perks stay active until ${dateOnlyKey(accessUntil)}.`,
-      data: cancelled
+      data: publicSubscription(cancelled)
     });
   } catch (error) {
     console.error('Error cancelling subscription:', error);
@@ -315,7 +342,7 @@ router.post('/reactivate', requireAuth, async (req, res) => {
     const periodEnded = !periodEnd || periodEnd < todayKey;
     // Keeping the existing period end is what makes "cancel then reactivate"
     // free: the member already paid for the time remaining.
-    const nextBillingDate = sub.next_billing_date || addMonthsClamped(today, 1);
+    const nextBillingDate = periodEnded ? addMonthsClamped(today, 1) : sub.next_billing_date;
 
     const { sendSubscriptionReactivatedEmail } = require('../services/mailer');
 
@@ -346,7 +373,7 @@ router.post('/reactivate', requireAuth, async (req, res) => {
       return res.status(200).json({
         status: 'success',
         message: 'Subscription plan reactivated successfully. VIP perks are now active.',
-        data: reactivated
+        data: publicSubscription(reactivated)
       });
     }
 
@@ -380,7 +407,7 @@ router.post('/reactivate', requireAuth, async (req, res) => {
         status: 'success',
         message: 'Welcome back! Auto-renew is on and your VIP perks remain active.',
         checkout_required: false,
-        data: reactivated
+        data: publicSubscription(reactivated)
       });
     }
 
@@ -391,7 +418,7 @@ router.post('/reactivate', requireAuth, async (req, res) => {
       status: 'success',
       message: 'Please settle the renewal invoice to reactivate your VIP membership.',
       checkout_required: true,
-      data: { subscription: sub, invoice, invoice_created: created }
+      data: { subscription: publicSubscription(sub), invoice, invoice_created: created }
     });
   } catch (error) {
     console.error('Error reactivating subscription:', error);
@@ -443,7 +470,7 @@ router.put('/auto-renew', requireAuth, async (req, res) => {
       message: auto_renew
         ? 'Auto-renew is on. We will bill your saved card or email an invoice each cycle.'
         : 'Auto-renew is off. Your plan will expire at the end of the current billing period.',
-      data: updated
+      data: publicSubscription(updated)
     });
   } catch (error) {
     console.error('Error updating auto-renew:', error);
