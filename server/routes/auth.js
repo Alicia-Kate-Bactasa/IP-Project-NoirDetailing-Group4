@@ -10,6 +10,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const prisma = require('../config/db');
+const paymongo = require('../services/paymongo');
 const { requireAuth } = require('../middleware/auth');
 const { sendOtpEmail } = require('../services/mailer');
 const { JWT_SECRET } = require('../config');
@@ -76,59 +77,35 @@ const handlePreRegistration = async (req, res) => {
       }
     });
 
-    const rawKey = process.env.PAYMONGO_SECRET_KEY || '';
-    const paymongoKey = rawKey.trim();
     const baseReturnUrl = req.headers.referer || 'http://localhost:5173/';
     const cleanReturnUrl = baseReturnUrl.split('?')[0];
     const successUrl = `${cleanReturnUrl}?payment=success&reg_token=${regToken}`;
     const cancelUrl = `${cleanReturnUrl}?payment=cancel`;
 
-    const isRealPaymongoKey = paymongoKey &&
-      (paymongoKey.startsWith('sk_test_') || paymongoKey.startsWith('sk_live_')) &&
-      !paymongoKey.includes('your_paymongo_secret_key');
-
-    if (isRealPaymongoKey) {
-      const authHeader = 'Basic ' + Buffer.from(paymongoKey + ':').toString('base64');
-      const response = await fetch('https://api.paymongo.com/v1/checkout_sessions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': authHeader
-        },
-        body: JSON.stringify({
-          data: {
-            attributes: {
-              send_email_receipt: true,
-              show_description: true,
-              show_line_items: true,
-              payment_method_types: ['gcash', 'paymaya', 'card', 'dob', 'grab_pay'],
-              line_items: [
-                {
-                  currency: 'PHP',
-                  amount: 150000,
-                  description: 'VIP Membership Roster - Monthly Subscription',
-                  name: 'VIP Membership Roster',
-                  quantity: 1
-                }
-              ],
-              success_url: successUrl,
-              cancel_url: cancelUrl
-            }
-          }
-        })
+    if (paymongo.isConfigured()) {
+      const checkout = await paymongo.createCheckoutSession({
+        amount: 1500,
+        name: 'VIP Membership Roster',
+        description: 'VIP Membership Roster - Monthly Subscription',
+        successUrl,
+        cancelUrl
       });
 
-      const data = await response.json();
-      if (response.ok && data.data?.attributes?.checkout_url) {
-        return res.status(200).json({
-          status: 'success',
-          message: 'Pre-registration created. Complete payment to finalize account creation.',
-          checkout_url: data.data.attributes.checkout_url
-        });
-      } else {
-        const detail = data.errors?.[0]?.detail || 'PayMongo API Checkout Session creation failed.';
-        return res.status(400).json({ status: 'error', message: `PayMongo API Error: ${detail}` });
+      if (!checkout.ok) {
+        return res.status(400).json({ status: 'error', message: `PayMongo API Error: ${checkout.error}` });
       }
+
+      // Stored server-side so /payments/verify can confirm this exact payment.
+      await prisma.pendingRegistration.update({
+        where: { token: regToken },
+        data: { checkout_session_id: checkout.data.checkout_session_id }
+      });
+
+      return res.status(200).json({
+        status: 'success',
+        message: 'Pre-registration created. Complete payment to finalize account creation.',
+        checkout_url: checkout.data.checkout_url
+      });
     } else {
       return res.status(400).json({
         status: 'error',

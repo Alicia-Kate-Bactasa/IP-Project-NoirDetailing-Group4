@@ -1,6 +1,6 @@
 // ============================================================================
 // Prisma Database Schema Definition for Noir Detailing
-// Configures PostgreSQL datasource connection, JavaScript client generator,
+// Configures MySQL datasource connection, JavaScript client generator,
 // custom ENUM mapped types, and database relational models.
 // ============================================================================
 
@@ -14,11 +14,10 @@ generator client {
 }
 
 // ----------------------------------------------------------------------------
-// ENUM DEFINITIONS (Mapped to PostgreSQL Enum Types)
+// ENUM DEFINITIONS (Mapped to MySQL Enum Types)
 // ----------------------------------------------------------------------------
 
 enum BookingStatus {
-
   Pending
   Pending_Verification @map("Pending Verification")
   Confirmed
@@ -33,7 +32,7 @@ enum BookingStatus {
 
 enum CustomerType {
   Regular
-  Walk_In      @map("Walk-In")
+  Walk_In @map("Walk-In")
 
   @@map("customer_type_enum")
 }
@@ -85,27 +84,38 @@ enum ActionType {
   @@map("action_type_enum")
 }
 
-model Service {
-  service_id          Int       @id @default(autoincrement())
-  service_name        String    @db.VarChar(100)
-  service_price       Decimal   @db.Decimal(10, 2)
-  service_category    String    @db.VarChar(50)
-  service_duration    Int
-  service_description String?   @db.Text
-  last_updated_by     String?   @default("Admin") @db.VarChar(50)
-  is_active           Boolean   @default(true)
+enum BillingPeriodStatus {
+  Scheduled
+  Invoiced
+  Processing
+  Paid
+  Failed
+  Skipped
 
-  bookings            Booking[]
+  @@map("billing_period_status_enum")
+}
+
+model Service {
+  service_id          Int     @id @default(autoincrement())
+  service_name        String  @db.VarChar(100)
+  service_price       Decimal @db.Decimal(10, 2)
+  service_category    String  @db.VarChar(50)
+  service_duration    Int
+  service_description String? @db.Text
+  last_updated_by     String? @default("Admin") @db.VarChar(50)
+  is_active           Boolean @default(true)
+
+  bookings Booking[]
 
   @@map("services")
 }
 
 model User {
-  user_id          Int                  @id @default(autoincrement())
-  email            String               @unique @db.VarChar(100)
-  username         String               @unique @db.VarChar(50)
-  password         String               @db.VarChar(255)
-  role             UserRole             @default(Customer)
+  user_id  Int      @id @default(autoincrement())
+  email    String   @unique @db.VarChar(100)
+  username String   @unique @db.VarChar(50)
+  password String   @db.VarChar(255)
+  role     UserRole @default(Customer)
 
   bookings         Booking[]
   subscriptions    Subscription[]
@@ -122,7 +132,7 @@ model Customer {
   customer_type CustomerType @default(Regular)
   booking_count Int          @default(0)
 
-  bookings      Booking[]
+  bookings Booking[]
 
   @@map("customers")
 }
@@ -138,10 +148,51 @@ model Subscription {
   completed_sessions_count Int?       @default(0)
   grace_period_start       DateTime?  @db.Timestamp
 
-  user                     User?      @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
-  invoices                 Invoice[]
+  // --- Recurring billing (Option C: card autopay + auto-invoice fallback) ---
+  auto_renew              Boolean   @default(true)
+  retry_count             Int       @default(0)
+  last_billing_attempt_at DateTime? @db.Timestamp
+  reminder_sent_at        DateTime? @db.Timestamp
+  canceled_at             DateTime? @db.Timestamp
+  // Intended day-of-month for renewals, so a 31st stays the 31st after February
+  billing_anchor_day      Int?
+  // PayMongo payment method (pm_...) captured client-side for card autopay.
+  // GCash / Maya cannot be charged unattended, so those members fall back to auto-invoicing.
+  payment_method_id       String?   @db.VarChar(100)
+  payment_method_brand    String?   @db.VarChar(20)
+  payment_method_last4    String?   @db.VarChar(4)
+
+  user            User?           @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  invoices        Invoice[]
+  billing_periods BillingPeriod[]
 
   @@map("subscriptions")
+}
+
+/// One row per billing cycle. The unique (subscription_id, period_start) pair is the
+/// idempotency guarantee that stops the scheduler from charging a member twice.
+model BillingPeriod {
+  period_id       Int                 @id @default(autoincrement())
+  subscription_id Int
+  period_start    DateTime            @db.Date
+  period_end      DateTime            @db.Date
+  status          BillingPeriodStatus @default(Scheduled)
+  amount          Decimal             @db.Decimal(10, 2)
+  invoice_id      Int?
+  attempt_count   Int                 @default(0)
+  last_attempt_at DateTime?           @db.Timestamp
+  last_error      String?             @db.Text
+  // PayMongo PaymentIntent of the latest card charge, saved BEFORE money moves
+  provider_payment_id String?         @db.VarChar(100)
+  created_at      DateTime            @default(now()) @db.Timestamp
+  updated_at      DateTime            @updatedAt @db.Timestamp
+
+  subscription Subscription @relation(fields: [subscription_id], references: [subscription_id], onDelete: Cascade)
+  invoice      Invoice?     @relation(fields: [invoice_id], references: [invoice_id], onDelete: SetNull)
+
+  @@unique([subscription_id, period_start])
+  @@index([status])
+  @@map("billing_periods")
 }
 
 model Booking {
@@ -156,12 +207,18 @@ model Booking {
   booking_status    BookingStatus @default(Pending)
   status_updated_at DateTime?     @default(now()) @db.Timestamp
 
-  customer          Customer?     @relation(fields: [customer_id], references: [customer_id], onDelete: Cascade)
-  user              User?         @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
-  service           Service       @relation(fields: [service_id], references: [service_id])
-  feedback          Feedback?
-  invoices          Invoice[]
+  // DB-enforced slot reservation. Holds "YYYY-MM-DD|time_slot|bay" while the booking
+  // occupies a bay, and NULL once it is Cancelled / No_Show. The unique index makes
+  // double-booking impossible even under concurrent requests (multiple NULLs allowed).
+  slot_lock String? @unique @db.VarChar(96)
 
+  customer Customer? @relation(fields: [customer_id], references: [customer_id], onDelete: Cascade)
+  user     User?     @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  service  Service   @relation(fields: [service_id], references: [service_id])
+  feedback Feedback?
+  invoices Invoice[]
+
+  @@index([scheduled_date, time_slot])
   @@map("bookings")
 }
 
@@ -172,7 +229,7 @@ model Feedback {
   comments    String?   @db.Text
   created_at  DateTime? @default(now()) @db.Timestamp
 
-  booking     Booking?  @relation(fields: [booking_id], references: [booking_id], onDelete: Cascade)
+  booking Booking? @relation(fields: [booking_id], references: [booking_id], onDelete: Cascade)
 
   @@map("feedbacks")
 }
@@ -186,11 +243,27 @@ model Invoice {
   invoice_type    InvoiceType
   invoice_status  InvoiceStatus @default(Pending)
 
-  booking         Booking?      @relation(fields: [booking_id], references: [booking_id], onDelete: SetNull)
-  subscription    Subscription? @relation(fields: [subscription_id], references: [subscription_id], onDelete: SetNull)
+  booking         Booking?        @relation(fields: [booking_id], references: [booking_id], onDelete: SetNull)
+  subscription    Subscription?   @relation(fields: [subscription_id], references: [subscription_id], onDelete: SetNull)
   payments        Payment[]
+  billing_periods BillingPeriod[]
+  checkout_sessions CheckoutSession[]
 
+  @@index([subscription_id, invoice_status])
   @@map("invoices")
+}
+
+/// Hosted checkout sessions opened for an invoice. /payments/verify asks PayMongo
+/// about these; an invoice is only settled when one of them is really paid.
+model CheckoutSession {
+  session_id String   @id @db.VarChar(100)
+  invoice_id Int
+  created_at DateTime @default(now()) @db.Timestamp
+
+  invoice Invoice @relation(fields: [invoice_id], references: [invoice_id], onDelete: Cascade)
+
+  @@index([invoice_id])
+  @@map("checkout_sessions")
 }
 
 model Payment {
@@ -202,8 +275,14 @@ model Payment {
   payment_status   PaymentStatus @default(Pending_Approval)
   proof_of_payment String        @db.VarChar(255)
 
-  invoice          Invoice       @relation(fields: [invoice_id], references: [invoice_id], onDelete: Cascade)
+  // Gateway traceability for reconciliation and support
+  provider            String? @db.VarChar(30)
+  provider_payment_id String? @db.VarChar(100)
+  failure_reason      String? @db.Text
 
+  invoice Invoice @relation(fields: [invoice_id], references: [invoice_id], onDelete: Cascade)
+
+  @@index([provider_payment_id])
   @@map("payments")
 }
 
@@ -217,21 +296,22 @@ model UserSecurityAction {
   expires_at  DateTime?  @db.Timestamp
   created_at  DateTime?  @default(now()) @db.Timestamp
 
-  user        User?      @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  user User? @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
 
   @@map("user_security_actions")
 }
 
 model PendingRegistration {
-  pending_id      Int      @id @default(autoincrement())
-  token           String   @unique @db.VarChar(64)
-  email           String   @db.VarChar(100)
-  username        String   @db.VarChar(50)
-  full_name       String   @db.VarChar(100)
-  phone_number    String   @db.VarChar(20)
-  password_hash   String   @db.VarChar(255)
-  expires_at      DateTime @db.Timestamp
-  created_at      DateTime @default(now()) @db.Timestamp
+  pending_id    Int      @id @default(autoincrement())
+  token         String   @unique @db.VarChar(64)
+  email         String   @db.VarChar(100)
+  username      String   @db.VarChar(50)
+  full_name     String   @db.VarChar(100)
+  phone_number  String   @db.VarChar(20)
+  password_hash String   @db.VarChar(255)
+  checkout_session_id String? @db.VarChar(100)
+  expires_at    DateTime @db.Timestamp
+  created_at    DateTime @default(now()) @db.Timestamp
 
   @@index([email])
   @@map("pending_registrations")
