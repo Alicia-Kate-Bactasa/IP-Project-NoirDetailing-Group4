@@ -613,6 +613,7 @@
                 @change="onWalkInDateChange"
                 class="w-full bg-white border border-neutral-200 p-3.5 rounded-full text-xs font-semibold focus:outline-none focus:border-black px-5 cursor-pointer" 
               />
+              <HolidayNotice :date="walkInForm.scheduled_date" class="mt-2.5" @blocked="onHolidayBlocked" />
             </div>
 
             <!-- Dynamic Time Slot Grid -->
@@ -682,6 +683,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import ServiceSelector from '@/components/ServiceSelector.vue';
 import GlobalErrorModal from '@/components/GlobalErrorModal.vue';
+import HolidayNotice from '@/components/HolidayNotice.vue';
 
 const isSidebarCollapsed = ref(false);
 const toggleSidebar = () => {
@@ -807,7 +809,14 @@ const onWalkInServiceChange = () => {
   }
 };
 
+const isHoliday = ref(false);
+const onHolidayBlocked = (blocked) => {
+  isHoliday.value = blocked;
+  if (blocked) walkInForm.value.time_slot = '';
+};
+
 const walkInAvailableSlots = computed(() => {
+  if (isHoliday.value) return [];
   if (!walkInForm.value.service_id || !walkInForm.value.scheduled_date) return [];
 
   const duration = selectedWalkInDurationMinutes.value;
