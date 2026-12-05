@@ -13,6 +13,7 @@ const {
   BOOKING_STATUSES,
   slotLockUpdate
 } = require('../services/scheduling');
+const { holidayBlockMessage } = require('../services/holidays');
 
 // Protect ALL admin routes with authentication + admin role check
 router.use(requireAuth, requireAdmin);
@@ -169,6 +170,11 @@ router.post('/walkin', async (req, res) => {
 
     if (!full_name || !service_id) {
       return res.status(400).json({ status: 'error', message: 'full_name and service_id are required.' });
+    }
+
+    const holidayMessage = await holidayBlockMessage(scheduled_date);
+    if (holidayMessage) {
+      return res.status(400).json({ status: 'error', message: holidayMessage });
     }
 
     const service = await prisma.service.findUnique({ where: { service_id: parseInt(service_id, 10) } });

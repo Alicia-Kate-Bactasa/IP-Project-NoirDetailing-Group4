@@ -22,6 +22,7 @@ const {
   startOfDate
 } = require('../services/scheduling');
 const config = require('../config');
+const { holidayBlockMessage } = require('../services/holidays');
 
 const isUniqueViolation = (error) => error?.code === 'P2002';
 
@@ -145,6 +146,11 @@ router.post('/member', requireAuth, async (req, res) => {
     const { service_id, scheduled_date, time_slot } = req.body;
     if (!service_id || !scheduled_date || !time_slot) {
       return res.status(400).json({ status: 'error', message: 'Missing required booking fields (service_id, scheduled_date, time_slot).' });
+    }
+
+    const holidayMessage = await holidayBlockMessage(scheduled_date);
+    if (holidayMessage) {
+      return res.status(400).json({ status: 'error', message: holidayMessage });
     }
 
     const serviceId = parseInt(service_id, 10);
@@ -339,6 +345,11 @@ router.post('/', validate(createBookingSchema), async (req, res) => {
     const { service_id, scheduled_date, time_slot, bay_number, full_name, phone_number, email } = req.validated.body;
     const authUser = getOptionalUser(req);
 
+    const holidayMessage = await holidayBlockMessage(scheduled_date);
+    if (holidayMessage) {
+      return res.status(400).json({ status: 'error', message: holidayMessage });
+    }
+
     // 1. Fetch requested service
     const service = await prisma.service.findUnique({
       where: { service_id }
@@ -496,6 +507,11 @@ router.put('/:id/reschedule', requireAuth, async (req, res) => {
       if (!isOwner) {
         return res.status(403).json({ status: 'error', message: 'You do not have permission to reschedule this booking.' });
       }
+    }
+
+    const holidayMessage = await holidayBlockMessage(scheduled_date);
+    if (holidayMessage) {
+      return res.status(400).json({ status: 'error', message: holidayMessage });
     }
 
     // Check slot collision (excluding the booking being moved)

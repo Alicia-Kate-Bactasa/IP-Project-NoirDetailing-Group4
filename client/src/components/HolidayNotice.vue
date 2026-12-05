@@ -5,7 +5,7 @@
     class="bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold px-4 py-3 rounded-2xl flex items-center gap-2"
   >
     <span class="shrink-0" aria-hidden="true">🇵🇭</span>
-    <span>{{ formattedShortDate }} is {{ matchedHoliday.name || matchedHoliday.localName }}. Expect longer waiting times.</span>
+    <span>{{ formattedShortDate }} is {{ matchedHoliday.name || matchedHoliday.localName }}. Bookings are closed on this date. Please choose another.</span>
   </div>
 </template>
 
@@ -16,6 +16,8 @@ const holidaysByYear = {};
 
 <script setup>
 import { ref, computed, watch } from 'vue';
+
+const emit = defineEmits(['blocked']);
 
 const props = defineProps({
   date: {
@@ -59,6 +61,8 @@ const matchedHoliday = computed(() => {
   }
   return currentYearHolidays.value.find((holiday) => holiday?.date === cleanDate) || null;
 });
+
+watch(matchedHoliday, (holiday) => emit('blocked', Boolean(holiday)), { immediate: true });
 
 const formattedShortDate = computed(() => {
   const cleanDate = (props.date || '').trim();

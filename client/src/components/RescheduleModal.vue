@@ -25,7 +25,7 @@
             @change="onDateChange"
             class="w-full bg-neutral-50 border border-neutral-200 p-3.5 rounded-full text-xs font-semibold focus:outline-none focus:border-dark px-5 cursor-pointer" 
           />
-          <HolidayNotice :date="newDate" class="mt-2.5" />
+          <HolidayNotice :date="newDate" class="mt-2.5" @blocked="onHolidayBlocked" />
         </div>
 
         <!-- Available Time Slot Grid -->
@@ -167,7 +167,14 @@ const parsedDuration = computed(() => {
   return isNaN(d) || d <= 0 ? 60 : d;
 });
 
+const isHoliday = ref(false);
+const onHolidayBlocked = (blocked) => {
+  isHoliday.value = blocked;
+  if (blocked) newTime.value = '';
+};
+
 const availableTimeSlots = computed(() => {
+  if (isHoliday.value) return [];
   if (!newDate.value) return [];
 
   const duration = parsedDuration.value;
@@ -247,8 +254,6 @@ const handleReschedule = async () => {
     emit('close');
   } catch (err) {
     errorMsg.value = err.message || 'Failed to reschedule booking.';
-    emit('updated');
-    emit('close');
   } finally {
     loading.value = false;
   }

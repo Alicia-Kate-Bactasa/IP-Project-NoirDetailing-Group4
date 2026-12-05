@@ -185,7 +185,7 @@
                       @change="onDateChange"
                       class="w-full bg-neutral-50 border border-neutral-200 p-4 rounded-full text-xs font-semibold focus:outline-none focus:ring-0 focus:border-neutral-300 focus:bg-white transition-all px-6 outline-none shadow-sm cursor-pointer" 
                     />
-                    <HolidayNotice :date="bookingForm.date" class="mt-2.5" />
+                    <HolidayNotice :date="bookingForm.date" class="mt-2.5" @blocked="onHolidayBlocked" />
                   </div>
 
                   <!-- Scrollable Dynamic Time Slot Blocks -->
@@ -443,7 +443,14 @@ const onServiceChange = () => {
   bookingForm.value.timeSlot = '';
 };
 
+const isHoliday = ref(false);
+const onHolidayBlocked = (blocked) => {
+  isHoliday.value = blocked;
+  if (blocked) bookingForm.value.timeSlot = '';
+};
+
 const availableTimeSlots = computed(() => {
+  if (isHoliday.value) return [];
   if (!bookingForm.value.serviceId || !bookingForm.value.date) return [];
 
   const duration = selectedServiceDurationMinutes.value;
@@ -560,6 +567,9 @@ const submitGuestBooking = async () => {
     });
 
     const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(result.message || 'Failed to reserve appointment.');
+    }
     const bookingId = result.booking_id || (result.data ? result.data.booking_id : Math.floor(100000 + Math.random() * 900000));
 
     // Launch PayMongo Checkout Session
