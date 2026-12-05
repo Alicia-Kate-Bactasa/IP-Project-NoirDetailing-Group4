@@ -25,6 +25,7 @@
             @change="onDateChange"
             class="w-full bg-neutral-50 border border-neutral-200 p-3.5 rounded-full text-xs font-semibold focus:outline-none focus:border-dark px-5 cursor-pointer" 
           />
+          <HolidayNotice :date="newDate" class="mt-2.5" />
         </div>
 
         <!-- Available Time Slot Grid -->
@@ -80,6 +81,7 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue';
+import HolidayNotice from '@/components/HolidayNotice.vue';
 
 const props = defineProps({
   bookingId: { type: String, required: true },

@@ -9,6 +9,11 @@
   </div>
 </template>
 
+<script>
+// Shared by every instance. Only successful responses stay cached.
+const holidaysByYear = {};
+</script>
+
 <script setup>
 import { ref, computed, watch } from 'vue';
 
@@ -19,39 +24,32 @@ const props = defineProps({
   }
 });
 
-const holidaysByYear = {};
-
 const currentYearHolidays = ref([]);
 const requestSequence = ref(0);
 
 const parseYear = (dateStr) => {
   if (!dateStr || typeof dateStr !== 'string') return null;
   const match = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  return match ? match[1] : null;
+  // Date inputs emit partial years (0002, 0020...) while the year is being typed.
+  if (!match || Number(match[1]) < new Date().getFullYear()) return null;
+  return match[1];
 };
 
-const getHolidaysForYear = async (year) => {
-  if (Object.prototype.hasOwnProperty.call(holidaysByYear, year)) {
-    return holidaysByYear[year];
-  }
-
-  const requestPromise = (async () => {
-    try {
+const getHolidaysForYear = (year) => {
+  if (!holidaysByYear[year]) {
+    holidaysByYear[year] = (async () => {
       const response = await fetch(`https://date.nager.at/api/v3/PublicHolidays/${year}/PH`);
-      if (!response.ok) {
-        return [];
-      }
+      if (!response.ok) throw new Error(`Holiday API returned ${response.status}`);
       const data = await response.json();
-      return Array.isArray(data) ? data : [];
-    } catch {
+      if (!Array.isArray(data)) throw new Error('Unexpected holiday API response');
+      return data;
+    })().catch(() => {
+      // Forget the failure so the next date change retries.
+      delete holidaysByYear[year];
       return [];
-    }
-  })();
-
-  holidaysByYear[year] = requestPromise;
-  const resolved = await requestPromise;
-  holidaysByYear[year] = resolved;
-  return resolved;
+    });
+  }
+  return holidaysByYear[year];
 };
 
 const matchedHoliday = computed(() => {

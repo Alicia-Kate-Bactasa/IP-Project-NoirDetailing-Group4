@@ -272,6 +272,7 @@
                       @change="onDateChange"
                       class="w-full bg-neutral-50 border border-neutral-200 p-4 rounded-full text-sm font-semibold focus:outline-none focus:ring-0 focus:border-neutral-300 focus:bg-white transition-all px-6 cursor-pointer" 
                     />
+                    <HolidayNotice :date="bookingForm.date" class="mt-2.5" />
 
                     <!-- Scrollable Dynamic Time Slot Blocks -->
                     <div>
@@ -428,6 +429,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import ServiceSelector from '@/components/ServiceSelector.vue';
+import HolidayNotice from '@/components/HolidayNotice.vue';
 import RescheduleModal from '@/components/RescheduleModal.vue';
 import FeedbackModal from '@/components/FeedbackModal.vue';
 import GlobalErrorModal from '@/components/GlobalErrorModal.vue';
