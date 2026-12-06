@@ -26,6 +26,7 @@ const { holidayBlock } = require('../services/holidays');
 
 const isUniqueViolation = (error) => error?.code === 'P2002';
 
+const { sendSms } = require('../services/sms');
 /**
  * A member still has VIP booking rights while the plan is Active, while a
  * cancellation is pending (perks run to the end of the paid period), or during
@@ -552,7 +553,7 @@ router.put('/:id/reschedule', requireAuth, async (req, res) => {
     const recipientEmail = updatedBooking.customer?.email || updatedBooking.user?.email;
     const recipientName = updatedBooking.customer?.full_name || updatedBooking.user?.username;
     const invoiceId = updatedBooking.invoices[0]?.invoice_id || bookingId;
-
+    const recipientPhone = updatedBooking.customer?.phone_number || updatedBooking.user?.phone_number;
     if (recipientEmail) {
       const { sendRescheduleEmail } = require('../services/mailer');
       sendRescheduleEmail({
@@ -568,6 +569,11 @@ router.put('/:id/reschedule', requireAuth, async (req, res) => {
       }).catch(e => console.error('Reschedule Email Error:', e));
     }
 
+    sendSms(
+    recipientPhone,
+    `Your Noir Detailing booking #${updatedBooking.booking_id} has been rescheduled to ${scheduled_date} at ${time_slot}.`
+    ).catch(error => console.error('Reschedule SMS Error:', error));
+    
     return res.status(200).json({
       status: 'success',
       message: 'Booking rescheduled successfully.',
@@ -626,6 +632,7 @@ router.put('/:id/cancel', requireAuth, async (req, res) => {
     const recipientEmail = booking.customer?.email || booking.user?.email;
     const recipientName = booking.customer?.full_name || booking.user?.username;
     const invoiceId = booking.invoices[0]?.invoice_id || bookingId;
+    const recipientPhone = booking.customer?.phone_number || booking.user?.phone_number;
 
     if (recipientEmail) {
       const { sendUserCancelBookingEmail } = require('../services/mailer');
@@ -637,6 +644,11 @@ router.put('/:id/cancel', requireAuth, async (req, res) => {
         serviceName: booking.service?.service_name
       }).catch(e => console.error('Cancel Booking Email Error:', e));
     }
+
+    sendSms(
+      recipientPhone,
+      `Your Noir Detailing booking #${booking.booking_id} has been cancelled.`
+    ).catch(error => console.error('Cancellation SMS Error:', error));
 
     return res.status(200).json({
       status: 'success',
