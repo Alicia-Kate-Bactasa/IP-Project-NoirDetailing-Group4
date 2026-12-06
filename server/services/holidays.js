@@ -28,19 +28,25 @@ const getHolidays = async (year) => {
 };
 
 /**
- * Returns an error message when the date is a holiday, otherwise null.
+ * Returns an error payload when the date is a holiday, otherwise null.
  * With no date, checks today in the studio's timezone.
  */
-const holidayBlockMessage = async (scheduledDate) => {
+const holidayBlock = async (scheduledDate) => {
   const day = scheduledDate
     ? dateOnlyKey(scheduledDate)
     : new Intl.DateTimeFormat('en-CA', { timeZone: TIMEZONE }).format(new Date());
   if (!day) return null;
 
   const holiday = (await getHolidays(day.slice(0, 4))).find((h) => h.date === day);
-  return holiday
-    ? `Bookings are closed on ${day} (${holiday.name}). Please choose another date.`
-    : null;
+  if (!holiday) return null;
+  return {
+    status: 'error',
+    code: 'HOLIDAY_CLOSED',
+    holiday_name: holiday.name,
+    message: `Bookings are closed on ${day} (${holiday.name}). Please choose another date.`
+  };
 };
 
-module.exports = { holidayBlockMessage };
+const holidayBlockMessage = async (scheduledDate) => (await holidayBlock(scheduledDate))?.message || null;
+
+module.exports = { holidayBlock, holidayBlockMessage };

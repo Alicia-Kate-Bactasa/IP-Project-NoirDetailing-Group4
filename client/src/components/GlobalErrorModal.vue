@@ -15,7 +15,7 @@
           {{ isInfo ? 'i' : '!' }}
         </div>
         <div>
-          <h3 class="text-lg font-black uppercase tracking-tight text-dark">Notification</h3>
+          <h3 class="text-lg font-black uppercase tracking-tight text-dark">{{ title }}</h3>
           <p class="text-xs text-neutral-500 font-medium mt-2 leading-relaxed whitespace-pre-line">
             {{ message }}
           </p>
@@ -40,6 +40,7 @@ import { ref } from 'vue';
 
 const isOpen = ref(false);
 const message = ref('');
+const title = ref('Notification');
 
 const isInfo = ref(false);
 let resolvePromise = null;
@@ -73,7 +74,8 @@ const sanitizeErrorMessage = (msg, infoMode) => {
   return str;
 };
 
-const show = (msg, infoMode = false) => {
+const show = (msg, infoMode = false, heading = 'Notification') => {
+  title.value = heading;
   message.value = sanitizeErrorMessage(msg, infoMode);
   isInfo.value = infoMode;
   isOpen.value = true;

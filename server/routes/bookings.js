@@ -22,7 +22,7 @@ const {
   startOfDate
 } = require('../services/scheduling');
 const config = require('../config');
-const { holidayBlockMessage } = require('../services/holidays');
+const { holidayBlock } = require('../services/holidays');
 
 const isUniqueViolation = (error) => error?.code === 'P2002';
 
@@ -149,9 +149,9 @@ router.post('/member', requireAuth, async (req, res) => {
       return res.status(400).json({ status: 'error', message: 'Missing required booking fields (service_id, scheduled_date, time_slot).' });
     }
 
-    const holidayMessage = await holidayBlockMessage(scheduled_date);
-    if (holidayMessage) {
-      return res.status(400).json({ status: 'error', message: holidayMessage });
+    const holidayError = await holidayBlock(scheduled_date);
+    if (holidayError) {
+      return res.status(400).json(holidayError);
     }
 
     const serviceId = parseInt(service_id, 10);
@@ -346,9 +346,9 @@ router.post('/', validate(createBookingSchema), async (req, res) => {
     const { service_id, scheduled_date, time_slot, bay_number, full_name, phone_number, email } = req.validated.body;
     const authUser = getOptionalUser(req);
 
-    const holidayMessage = await holidayBlockMessage(scheduled_date);
-    if (holidayMessage) {
-      return res.status(400).json({ status: 'error', message: holidayMessage });
+    const holidayError = await holidayBlock(scheduled_date);
+    if (holidayError) {
+      return res.status(400).json(holidayError);
     }
 
     // 1. Fetch requested service
@@ -510,9 +510,9 @@ router.put('/:id/reschedule', requireAuth, async (req, res) => {
       }
     }
 
-    const holidayMessage = await holidayBlockMessage(scheduled_date);
-    if (holidayMessage) {
-      return res.status(400).json({ status: 'error', message: holidayMessage });
+    const holidayError = await holidayBlock(scheduled_date);
+    if (holidayError) {
+      return res.status(400).json(holidayError);
     }
 
     // Check slot collision (excluding the booking being moved)

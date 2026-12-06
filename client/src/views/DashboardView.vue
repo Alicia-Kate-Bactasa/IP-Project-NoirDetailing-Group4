@@ -767,7 +767,9 @@ const submitMemberBooking = async () => {
     const result = await res.json().catch(() => ({}));
 
     if (!res.ok) {
-      throw new Error(result.message || 'Failed to reserve appointment session.');
+      const e = new Error(result.message || 'Failed to reserve appointment session.');
+      e.holidayName = result.code === 'HOLIDAY_CLOSED' ? result.holiday_name : null;
+      throw e;
     }
 
     if (errorModal.value) {
@@ -778,7 +780,10 @@ const submitMemberBooking = async () => {
     await loadAppointments();
     activeView.value = 'overview';
   } catch (err) {
-    if (errorModal.value) errorModal.value.show(err.message || 'Failed to reserve VIP booking session.');
+    if (errorModal.value) {
+      if (err.holidayName) errorModal.value.show(`We're closed for ${err.holidayName}. Please choose another date.`, true, 'Closed for Holiday');
+      else errorModal.value.show(err.message || 'Failed to reserve VIP booking session.');
+    }
   } finally {
     bookingLoading.value = false;
   }

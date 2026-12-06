@@ -568,7 +568,9 @@ const submitGuestBooking = async () => {
 
     const result = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(result.message || 'Failed to reserve appointment.');
+      const e = new Error(result.message || 'Failed to reserve appointment.');
+      e.holidayName = result.code === 'HOLIDAY_CLOSED' ? result.holiday_name : null;
+      throw e;
     }
     const bookingId = result.booking_id || (result.data ? result.data.booking_id : Math.floor(100000 + Math.random() * 900000));
 
@@ -597,7 +599,11 @@ const submitGuestBooking = async () => {
     }
   } catch (err) {
     if (errorModal.value) {
-      await errorModal.value.show(err.message || 'Failed to initialize PayMongo Hosted Checkout session. Please ensure your server is running.');
+      if (err.holidayName) {
+        await errorModal.value.show(`We're closed for ${err.holidayName}. Please choose another date.`, true, 'Closed for Holiday');
+      } else {
+        await errorModal.value.show(err.message || 'Failed to initialize PayMongo Hosted Checkout session. Please ensure your server is running.');
+      }
     }
   } finally {
     bookingLoading.value = false;
