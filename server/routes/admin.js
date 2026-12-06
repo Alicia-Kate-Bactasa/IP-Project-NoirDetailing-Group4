@@ -14,7 +14,7 @@ const {
   slotLockUpdate
 } = require('../services/scheduling');
 const { holidayBlockMessage } = require('../services/holidays');
-
+const { sendSms } = require('../services/sms');
 // Protect ALL admin routes with authentication + admin role check
 router.use(requireAuth, requireAdmin);
 
@@ -124,6 +124,7 @@ router.put('/bookings/:id/status', async (req, res) => {
     const recipientEmail = updated.customer?.email || updated.user?.email;
     const recipientName = updated.customer?.full_name || updated.user?.username;
     const invoiceId = updated.invoices[0]?.invoice_id || bookingId;
+    const recipientPhone = updated.customer?.phone_number || updated.user?.phone_number;
 
     if (recipientEmail) {
       const { sendAdminCompleteBookingEmail, sendAdminCancelBookingEmail } = require('../services/mailer');
@@ -147,6 +148,17 @@ router.put('/bookings/:id/status', async (req, res) => {
       }
     }
 
+      if (booking_status === 'Completed') {
+  sendSms(
+    recipientPhone,
+    `Your Noir Detailing booking #${updated.booking_id} is complete. Thank you for choosing Noir Detailing!`
+  ).catch(error => console.error('Admin Complete SMS Error:', error));
+    } else if (booking_status === 'Cancelled') {
+  sendSms(
+    recipientPhone,
+    `Your Noir Detailing booking #${updated.booking_id} has been cancelled.`
+  ).catch(error => console.error('Admin Cancel SMS Error:', error));
+  }
     return res.status(200).json({ status: 'success', data: updated });
   } catch (error) {
     if (error?.code === 'P2002') {
