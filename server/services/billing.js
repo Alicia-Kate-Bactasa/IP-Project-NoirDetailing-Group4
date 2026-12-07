@@ -43,14 +43,14 @@ const safeEmail = (promise, label) => {
   Promise.resolve(promise).catch((err) => console.error(`Billing email failed (${label}):`, err.message));
 };
 
-/** Period start/end for the cycle that begins on the subscription's due date. */
+
 const computePeriodWindow = (nextBillingDate, anchorDay) => {
   const start = startOfDate(nextBillingDate);
   if (!start) return null;
   return { start, end: addDaysClamped(nextCycle(start, anchorDay).nextBillingDate, -1) };
 };
 
-/** Creates (or reuses) the idempotent BillingPeriod row for a cycle. */
+
 const ensurePeriod = (subscriptionId, start, end, amount) =>
   prisma.billingPeriod.upsert({
     where: {
@@ -66,10 +66,7 @@ const ensurePeriod = (subscriptionId, start, end, amount) =>
     update: {}
   });
 
-/**
- * Optimistically claims a period for this run. Returns false when another worker
- * (or an earlier run within the lease window) already owns it.
- */
+
 const claimPeriod = async (periodId, now) => {
   const result = await prisma.billingPeriod.updateMany({
     where: {
@@ -90,10 +87,7 @@ const claimPeriod = async (periodId, now) => {
   return result.count === 1;
 };
 
-/**
- * Marks a cycle paid and advances the membership by exactly one month.
- * Returns null when another run (or a checkout) already settled the cycle.
- */
+
 const recordPaidPeriod = async ({
   subscription,
   period,
@@ -175,7 +169,6 @@ const recordPaidPeriod = async ({
   return result && { ...result, nextBillingDate };
 };
 
-/** Records a failed attempt and starts/extends the grace window. */
 const recordFailure = async ({ subscription, period, reason, now }) => {
   await prisma.billingPeriod.update({
     where: { period_id: period.period_id },
@@ -193,10 +186,7 @@ const recordFailure = async ({ subscription, period, reason, now }) => {
   });
 };
 
-/**
- * Creates (or reuses) the pending renewal invoice for auto-invoice members.
- * Reusing avoids invoice spam when the job runs daily or a member clicks twice.
- */
+
 const issueInvoice = async ({ subscription, period, amount, now, dueDate }) => {
   if (period.invoice_id) {
     const existing = await prisma.invoice.findUnique({ where: { invoice_id: period.invoice_id } });
@@ -266,7 +256,7 @@ const expireSubscription = async ({ subscription, dryRun, reason }) => {
   return { action: 'expired', reason };
 };
 
-/** True when the next scheduled attempt (AUTO_BILLING_RETRY_DAYS) is due. */
+
 const retryWindowOpen = (subscription, daysSinceStart, now) => {
   const dueOnDay = AUTO_BILLING.retryDays[subscription.retry_count || 0];
   if (dueOnDay === undefined || daysSinceStart < dueOnDay) return false;
@@ -283,7 +273,7 @@ const cardLabel = (subscription) =>
     ? `${subscription.payment_method_brand} ending ${subscription.payment_method_last4 || '****'}`
     : 'Saved card (autopay)';
 
-/** Records a successful card charge and emails the receipt. */
+
 const completeCharge = async ({ subscription, period, amount, periodStart, now, paymentIntentId }) => {
   const paid = await recordPaidPeriod({
     subscription,
@@ -315,7 +305,7 @@ const completeCharge = async ({ subscription, period, amount, periodStart, now, 
   return { action: 'charged', amount: money(amount) };
 };
 
-/** Records a declined charge and tells the member when access will end. */
+
 const failCharge = async ({ subscription, period, reason, periodStart, amount, now }) => {
   const updated = await recordFailure({ subscription, period, reason, now });
 
@@ -341,11 +331,7 @@ const failCharge = async ({ subscription, period, reason, periodStart, amount, n
   return { action: 'failed', reason };
 };
 
-/**
- * Settles the outcome of an earlier card charge before anything else happens, so
- * a member whose money was taken is never expired or charged a second time.
- * Returns null when it is safe to carry on with the normal flow.
- */
+
 const reconcileCharge = async ({ subscription, period, periodStart, now, dryRun }) => {
   if (!period || period.status === 'Paid') return null;
 
@@ -357,7 +343,6 @@ const reconcileCharge = async ({ subscription, period, periodStart, now, dryRun 
     return { action: 'skipped', reason: 'already_in_progress' };
   }
 
-  // No intent id: the run died before the card could be attached. Release it.
   if (!period.provider_payment_id) {
     if (!dryRun) {
       await prisma.billingPeriod.update({
@@ -388,7 +373,7 @@ const reconcileCharge = async ({ subscription, period, periodStart, now, dryRun 
     return { action: 'skipped', reason: 'charge_pending' };
   }
 
-  // Not charged. Count the interrupted attempt once, then follow the schedule.
+
   if (inFlight && !dryRun) {
     const reason = `Card charge did not complete (${intent.status})`;
     if (subscription.plan_status !== 'Cancellation_Pending') {
@@ -409,10 +394,7 @@ const reconcileCharge = async ({ subscription, period, periodStart, now, dryRun 
   return null;
 };
 
-/**
- * A member may have paid a renewal invoice through hosted checkout without ever
- * returning to the site. Check before charging, invoicing or expiring them.
- */
+
 const reconcileCheckouts = async ({ subscription, dryRun }) => {
   if (!paymongo.isConfigured()) return null;
 
@@ -450,14 +432,10 @@ const reconcileCheckouts = async ({ subscription, dryRun }) => {
     return { action: 'skipped', reason: 'paid_via_checkout' };
   }
 
-  // Unsure whether money was received: leave the member alone until we know.
   return unknown ? { action: 'skipped', reason: 'checkout_status_unknown' } : null;
 };
 
-/**
- * Processes one subscription whose renewal date has arrived.
- * @returns {Promise<{action: string, reason?: string, amount?: string}>}
- */
+
 const processSubscription = async (subscription, ctx) => {
   const { today, now, dryRun } = ctx;
   const nextDate = startOfDate(subscription.next_billing_date);
@@ -485,18 +463,17 @@ const processSubscription = async (subscription, ctx) => {
   const viaCheckout = await reconcileCheckouts({ subscription, dryRun });
   if (viaCheckout) return viaCheckout;
 
-  // Cancel-at-period-end: access simply runs out, nothing is charged.
+
   if (subscription.plan_status === 'Cancellation_Pending') {
     return expireSubscription({ subscription, dryRun, reason: 'cancellation_effective' });
   }
 
-  // Auto-renew switched off: expire at period end instead of charging.
+
   if (subscription.plan_status === 'Active' && !subscription.auto_renew) {
     return expireSubscription({ subscription, dryRun, reason: 'auto_renew_disabled' });
   }
 
-  // A dry run must not write anything, so it only *reads* the existing ledger
-  // row for this cycle instead of creating one.
+
   const period = dryRun
     ? await prisma.billingPeriod.findUnique({ where: periodKey })
     : await ensurePeriod(subscription.subscription_id, window.start, window.end, amount);
@@ -554,7 +531,6 @@ const processSubscription = async (subscription, ctx) => {
         billing_period: dateOnlyKey(window.start)
       },
       returnUrl: MEMBER_AREA_URL,
-      // One key per attempt: a reused key would replay the earlier decline.
       idempotencyKey: `sub-${subscription.subscription_id}-${dateOnlyKey(window.start)}-a${attempt}`,
       onIntentCreated: (intentId) =>
         prisma.billingPeriod.update({
@@ -574,7 +550,6 @@ const processSubscription = async (subscription, ctx) => {
       });
     }
 
-    // Outcome not final yet: leave the period in Processing for reconciliation.
     if (charge.unknown || (charge.ok && ['processing', 'awaiting_capture'].includes(charge.status))) {
       return { action: 'skipped', reason: 'charge_pending' };
     }
@@ -621,8 +596,7 @@ const processSubscription = async (subscription, ctx) => {
     );
   }
 
-  // Grace is over but the invoice is still open: start dunning, keep perks a
-  // little longer while the retry window runs out.
+
   if (subscription.plan_status === 'Active' && daysSinceStart >= AUTO_BILLING.graceDays) {
     await prisma.subscription.update({
       where: { subscription_id: subscription.subscription_id },
@@ -654,7 +628,6 @@ const processSubscription = async (subscription, ctx) => {
   return { action: created ? 'invoiced' : 'invoice_pending', invoiceId: invoice.invoice_id };
 };
 
-/** Sends the "your membership renews soon" email a few days ahead. */
 const runReminderPass = async ({ today, now, dryRun, summary }) => {
   if (AUTO_BILLING.reminderDays <= 0) return;
 
@@ -703,13 +676,7 @@ const runReminderPass = async ({ today, now, dryRun, summary }) => {
   }
 };
 
-/**
- * Runs one billing sweep.
- * @param {object} [options]
- * @param {boolean} [options.dryRun]      Override the env dry-run flag.
- * @param {Date}    [options.now]
- * @param {number}  [options.subscriptionId] Restrict to a single subscription.
- */
+
 const runBillingCycle = async ({ dryRun = AUTO_BILLING.dryRun, now = new Date(), subscriptionId } = {}) => {
   const startedAt = new Date();
   const today = todayInTimezone(AUTO_BILLING.timezone, now);
