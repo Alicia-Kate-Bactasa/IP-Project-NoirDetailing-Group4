@@ -174,6 +174,7 @@
                       </span>
                     </td>
                     <td class="p-5 text-right space-x-2">
+                      <AddToCalendar v-if="app.type === 'pending'" :booking="app" />
                       <button v-if="app.type === 'pending'" @click="openReschedule(app)" class="text-xs font-bold text-neutral-700 hover:text-black border border-neutral-200 px-3.5 py-1.5 rounded-full hover:bg-neutral-100 transition-all">
                         Reschedule
                       </button>
@@ -430,6 +431,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import ServiceSelector from '@/components/ServiceSelector.vue';
 import HolidayNotice from '@/components/HolidayNotice.vue';
+import AddToCalendar from '@/components/AddToCalendar.vue';
 import RescheduleModal from '@/components/RescheduleModal.vue';
 import FeedbackModal from '@/components/FeedbackModal.vue';
 import GlobalErrorModal from '@/components/GlobalErrorModal.vue';
