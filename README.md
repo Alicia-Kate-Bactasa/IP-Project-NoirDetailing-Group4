@@ -158,6 +158,14 @@ Active ──payment ok──────────────► Active (nex
 
 ---
 
+## Integrations
+
+- **SMS Notifications** – texts the customer when a booking is rescheduled, cancelled, or completed using the Semaphore PH SMS API.
+- **PH Holiday Notice** – warns the customer if the booking date they pick is a Philippine public holiday using Nager.Date.
+- **Add to Google Calendar** – adds a button to each upcoming booking that saves it to the customer's Google Calendar.
+
+---
+
 ## Getting Started
 
 ### 1. Backend Setup
